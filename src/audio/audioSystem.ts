@@ -1,6 +1,6 @@
 import { clamp } from '../core/math'
 import type { EventBus } from '../core/events'
-import { isSave } from '../sim/scoring'
+import { isNeutral, isSuccess } from '../sim/scoring'
 import type { SimEvents } from '../sim/types'
 
 /** All sounds are synthesised, so there is nothing to download. */
@@ -37,6 +37,15 @@ export class AudioSystem {
       this.tone(120, 38, 0.32, 0.9)
       this.hiss(700, 0.28, 0.6, 'lowpass')
     })
+    events.on('chance', ({ kind }) => { if (kind === 'penalty' || kind === 'freekick') this.whistle(0.18) })
+    events.on('kick', ({ kind, power }) => {
+      const v = kind === 'shot' ? 0.45 + power * 0.5 : 0.35
+      this.tone(kind === 'shot' ? 170 : 210, 60, 0.11, v)
+      this.hiss(1500, 0.05, v * 0.5, 'bandpass')
+    })
+    events.on('receive', () => this.tone(230, 120, 0.06, 0.18))
+    events.on('lunge', () => this.hiss(1200, 0.3, 0.22, 'bandpass'))
+    events.on('beat', () => [660, 880].forEach((f, i) => this.tone(f, f, 0.1, 0.12, i * 0.06, 'triangle')))
     events.on('dive', () => this.hiss(900, 0.2, 0.12, 'bandpass'))
     events.on('touch', ({ quality, speed }) => {
       const v = clamp(speed / 26, 0.4, 1)
@@ -50,10 +59,10 @@ export class AudioSystem {
     })
     events.on('net', ({ speed }) => { if (speed > 3) this.hiss(3800, 0.3, 0.3, 'bandpass') })
     events.on('outcome', ({ record, streak }) => {
-      if (isSave(record.outcome)) {
+      if (isSuccess(record.outcome)) {
         const lift = Math.pow(2, Math.min(streak - 1, 7) / 12)
         ;[523, 659, 784].forEach((f, i) => this.tone(f * lift, f * lift, 0.22, 0.2, 0.06 + i * 0.07, 'triangle'))
-      } else if (record.outcome === 'goal') {
+      } else if (!isNeutral(record.outcome)) {
         ;[311, 233].forEach((f, i) => this.tone(f, f * 0.97, 0.3, 0.18, 0.1 + i * 0.16, 'triangle'))
       }
     })

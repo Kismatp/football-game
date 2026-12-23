@@ -1,8 +1,12 @@
 import { FIELD, SCORING } from '../config/gameConfig'
 import { clamp, type Vec2 } from '../core/math'
-import type { OutcomeKind } from './types'
+import type { MatchResult, MatchSetup, OutcomeKind, ShotRecord } from './types'
 
 export const isSave = (o: OutcomeKind): boolean => o === 'save' || o === 'catch'
+
+export const isSuccess = (o: OutcomeKind): boolean => isSave(o) || o === 'scored'
+/** Misses a keeper had nothing to do with. */
+export const isNeutral = (o: OutcomeKind): boolean => o === 'wide' || o === 'woodwork'
 
 /** 0 at the keeper's chest, 1 in the corners. */
 export function shotDifficulty(target: Vec2): number {
@@ -22,7 +26,25 @@ export function pointsFor(outcome: OutcomeKind, target: Vec2, streak: number): n
   return Math.round((base * multiplier(streak)) / 5) * 5
 }
 
-export function starsFor(saves: number, faced: number): number {
-  const rate = faced ? saves / faced : 0
-  return rate >= 0.8 ? 3 : rate >= 0.55 ? 2 : rate >= 0.3 ? 1 : 0
+/** Extra for the work before the finish: beating defenders and completed passes. */
+export function pointsForGoal(target: Vec2, extras: number, streak: number): number {
+  const base = SCORING.goal + SCORING.placementBonus * shotDifficulty(target) + extras
+  return Math.round((base * multiplier(streak)) / 5) * 5
+}
+
+/** Share of chances needed for one, two and three stars. Scoring is harder than saving. */
+const STAR_LINES = { keeper: [0.3, 0.55, 0.8], striker: [0.3, 0.5, 0.7], attack: [0.25, 0.45, 0.65] }
+
+export function starsFor(successes: number, faced: number, mode: MatchSetup['mode'] = 'keeper'): number {
+  const rate = faced ? successes / faced : 0
+  return STAR_LINES[mode].filter((line) => rate >= line).length
+}
+
+export function summarise(setup: MatchSetup, shots: ShotRecord[], score: number, bestStreak: number): MatchResult {
+  const successes = shots.filter((r) => isSuccess(r.outcome)).length
+  const faced = shots.filter((r) => !isNeutral(r.outcome)).length
+  return {
+    mode: setup.mode, difficulty: setup.difficulty, playerId: setup.player.id, seed: setup.seed,
+    shots: [...shots], successes, faced, bestStreak, score, stars: starsFor(successes, faced, setup.mode),
+  }
 }

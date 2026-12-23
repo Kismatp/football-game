@@ -1,26 +1,31 @@
 import { AudioSystem } from '../audio/audioSystem'
 import { FIXED_STEP, type DifficultyId } from '../config/gameConfig'
-import { DEFAULT_PLAYER, DEFAULT_TEAM } from '../config/profiles'
+import { DEFAULT_OPPONENTS, DEFAULT_PLAYER, DEFAULT_STRIKER, DEFAULT_TEAM } from '../config/profiles'
 import { GameLoop } from '../core/loop'
+import { AttackInput } from '../input/attackInput'
 import { InputController } from '../input/inputController'
 import { KeyboardInput } from '../input/keyboard'
+import { SwipeInput } from '../input/swipe'
 import { VirtualStick } from '../input/virtualStick'
 import { GameRenderer } from '../render/gameRenderer'
-import type { SaveData, SaveStore } from '../services/saveStore'
+import type { BestKey, SaveData, SaveStore } from '../services/saveStore'
+import { AttackSim } from '../sim/attack'
 import { MatchSim } from '../sim/match'
-import { isSave } from '../sim/scoring'
-import { IDLE_INTENT, type MatchResult } from '../sim/types'
+import { isSuccess } from '../sim/scoring'
+import { IDLE_ATTACK, IDLE_INTENT, type MatchResult, type Mode } from '../sim/types'
+import { hintFor } from '../ui/copy'
 import { GameUi, type Screen } from '../ui/gameUi'
 
 /** Wires the pieces together and owns the screen flow. Rules live in `sim`, pixels in `render`. */
 export class Game {
-  sim: MatchSim
+  sim: MatchSim | AttackSim
   private screen: Screen = 'menu'
   private readonly renderer: GameRenderer
   private readonly ui: GameUi
   private readonly audio = new AudioSystem()
   private readonly stick: VirtualStick
   private readonly input: InputController
+  private readonly attackInput: AttackInput
   private readonly loop: GameLoop
   /** Real-time queue of [seconds, timeScale] used for hit-stop and slow motion. */
   private slowmo: [number, number][] = []
@@ -28,8 +33,8 @@ export class Game {
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement, private readonly store: SaveStore, private readonly data: SaveData) {
     this.renderer = new GameRenderer(canvas)
     const calm = matchMedia('(prefers-reduced-motion: reduce)')
-    this.renderer.rig.reducedMotion = calm.matches
-    calm.addEventListener('change', () => { this.renderer.rig.reducedMotion = calm.matches })
+    this.renderer.reducedMotion = calm.matches
+    calm.addEventListener('change', () => { this.renderer.reducedMotion = calm.matches })
 
     this.ui = new GameUi(uiRoot, {
       start: () => this.startMatch(),
@@ -38,6 +43,7 @@ export class Game {
       pause: () => this.pause(),
       menu: () => this.toMenu(),
       selectDifficulty: (id) => this.selectDifficulty(id),
+      selectMode: (mode) => this.selectMode(mode),
       toggleMute: () => {
         this.data.settings.muted = !this.data.settings.muted
         this.applyMute()
@@ -45,10 +51,13 @@ export class Game {
       },
     })
     this.stick = new VirtualStick(this.ui.stickZone, this.ui.stick)
-    this.input = new InputController([this.stick, new KeyboardInput(() => this.screen === 'play')])
+    const keys = new KeyboardInput(() => this.screen === 'play')
+    const swipe = new SwipeInput(this.ui.swipeZone, (x, y) => this.renderer.goalPoint(x, y))
+    this.input = new InputController([this.stick, keys])
+    this.attackInput = new AttackInput(this.stick, swipe, keys)
 
     this.sim = this.createSim()
-    this.ui.setDifficulty(data.settings.difficulty, data.best[data.settings.difficulty])
+    this.showChoice()
     this.applyMute()
     this.setScreen('menu')
 
@@ -60,47 +69,64 @@ export class Game {
     this.loop.start()
   }
 
-  private createSim(): MatchSim {
-    const sim = new MatchSim({
-      difficulty: this.data.settings.difficulty,
-      player: DEFAULT_PLAYER,
-      team: DEFAULT_TEAM,
+  private get bestKey(): BestKey { return `${this.data.settings.mode}:${this.data.settings.difficulty}` }
+  private showChoice(): void {
+    const { mode, difficulty } = this.data.settings
+    this.ui.setChoice(mode, difficulty, this.data.best[this.bestKey])
+  }
+
+  private createSim(): MatchSim | AttackSim {
+    const { mode, difficulty } = this.data.settings
+    const setup = {
+      mode, difficulty, team: DEFAULT_TEAM, opponents: DEFAULT_OPPONENTS,
+      player: mode === 'keeper' ? DEFAULT_PLAYER : DEFAULT_STRIKER,
       seed: (Math.random() * 2 ** 32) >>> 0,
-    })
+    }
+    const sim = mode === 'keeper' ? new MatchSim(setup) : new AttackSim(setup)
     const { events } = sim
     this.audio.bind(events)
     events.on('matchStart', ({ shots }) => this.ui.startMatch(shots))
-    events.on('shotAimed', ({ index }) => {
-      this.input.disarm()
-      this.ui.markShot(index)
-      if (index === 0) this.ui.hint(this.firstHint())
-    })
-    events.on('dive', () => {
-      this.input.disarm()
+    events.on('outcome', ({ record, streak, score }) => {
+      this.ui.outcome(record, sim.records.filter((r) => isSuccess(r.outcome)).length, streak, score)
+      this.ui.setClock(null)
       this.ui.hint('')
     })
-    events.on('touch', ({ part, quality }) => {
-      if (part === 'hands' && quality !== 'fingertip') this.slowmo = [[0.06, 0.04], [0.4, 0.4]]
-    })
-    events.on('outcome', ({ record, streak, score }) => {
-      this.ui.outcome(record, sim.records.filter((r) => isSave(r.outcome)).length, streak, score)
-      if (record.index === 0) this.ui.hint('')
-    })
     events.on('matchEnd', ({ result }) => this.finish(result))
+
+    if (sim instanceof MatchSim) {
+      events.on('shotAimed', ({ index }) => {
+        this.input.disarm()
+        this.ui.markShot(index)
+        if (index === 0) this.ui.hint(hintFor('keeper'))
+      })
+      events.on('dive', () => {
+        this.input.disarm()
+        this.ui.hint('')
+      })
+      events.on('touch', ({ part, quality }) => {
+        if (part === 'hands' && quality !== 'fingertip') this.slowmo = [[0.06, 0.04], [0.4, 0.4]]
+      })
+    } else {
+      const explained = new Set<string>()
+      events.on('chance', ({ index, kind, label }) => {
+        this.attackInput.reset()
+        this.ui.markShot(index)
+        this.ui.chance(label, explained.has(kind) ? '' : hintFor(kind))
+        explained.add(kind)
+      })
+      events.on('kick', ({ kind }) => { if (kind === 'shot') this.ui.hint('') })
+      events.on('beat', ({ points }) => this.ui.toast(`Beaten +${points}`))
+      events.on('outcome', ({ record }) => { if (record.outcome === 'scored') this.slowmo = [[0.06, 0.05], [0.55, 0.38]] })
+    }
     this.renderer.bind(sim)
     return sim
-  }
-
-  private firstHint(): string {
-    return matchMedia('(hover: hover) and (pointer: fine)').matches
-      ? 'Watch the barrel. Hold a direction and press Space to dive.'
-      : 'Watch the barrel. Push past the ring to dive.'
   }
 
   private startMatch(): void {
     this.audio.unlock()
     this.slowmo = []
     this.stick.release()
+    this.attackInput.reset()
     this.ui.hint('')
     this.sim = this.createSim()
     this.setScreen('play')
@@ -114,12 +140,12 @@ export class Game {
   }
 
   private finish(result: MatchResult): void {
-    const best = this.data.best[result.difficulty] ?? 0
+    const best = this.data.best[this.bestKey] ?? 0
     const isBest = result.score > best
     if (isBest) {
-      this.data.best[result.difficulty] = result.score
+      this.data.best[this.bestKey] = result.score
       this.persist()
-      this.ui.setDifficulty(result.difficulty, result.score)
+      this.showChoice()
     }
     this.ui.results(result, isBest)
     this.setScreen('results')
@@ -128,6 +154,7 @@ export class Game {
   private pause(): void {
     if (this.screen !== 'play') return
     this.stick.release()
+    this.attackInput.reset()
     this.setScreen('pause')
   }
 
@@ -139,9 +166,19 @@ export class Game {
 
   private selectDifficulty(id: DifficultyId): void {
     this.data.settings.difficulty = id
-    this.ui.setDifficulty(id, this.data.best[id])
+    this.showChoice()
     this.audio.click()
     this.persist()
+  }
+
+  private selectMode(mode: Mode): void {
+    if (this.data.settings.mode === mode) return
+    this.data.settings.mode = mode
+    this.showChoice()
+    this.audio.click()
+    this.persist()
+    // The menu shows the mode's own scene behind it.
+    this.sim = this.createSim()
   }
 
   private applyMute(): void {
@@ -164,8 +201,9 @@ export class Game {
 
   private step(dt: number): void {
     if (this.screen === 'pause') return
-    const intent = this.input.poll(this.screen === 'play')
-    this.sim.step(dt, this.screen === 'play' ? intent : IDLE_INTENT)
+    const playing = this.screen === 'play'
+    if (this.sim instanceof MatchSim) this.sim.step(dt, playing ? this.input.poll(true) : IDLE_INTENT)
+    else this.sim.step(dt, playing ? this.attackInput.poll(true) : IDLE_ATTACK)
   }
 
   private frame(dt: number, alpha: number): void {
@@ -177,6 +215,15 @@ export class Game {
       if ((head[0] -= dt) <= 0) this.slowmo.shift()
     }
     this.loop.timeScale = paused ? 0 : scale
-    this.renderer.frame(paused ? 0 : dt, paused ? 0 : dt * scale, alpha)
+    let aim = null
+    if (this.sim instanceof AttackSim && this.screen === 'play') {
+      this.attackInput.update(dt, this.sim.mode === 'attack', this.sim.chance.kind === 'freekick')
+      aim = this.attackInput.aim
+      if (aim) this.ui.hint('')
+      const mate = this.sim.phase === 'play' ? this.sim.passTarget : null
+      this.ui.pointTo(mate && this.renderer.screenPoint(mate.pos))
+      this.ui.setClock(this.sim.phase === 'play' && !this.sim.shotLive ? this.sim.timeLeft : null)
+    }
+    this.renderer.frame(paused ? 0 : dt, paused ? 0 : dt * scale, alpha, aim)
   }
 }

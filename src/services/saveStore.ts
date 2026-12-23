@@ -1,9 +1,12 @@
 import type { DifficultyId } from '../config/gameConfig'
+import type { Mode } from '../sim/types'
+
+export type BestKey = `${Mode}:${DifficultyId}`
 
 export interface SaveData {
-  version: 1
-  best: Partial<Record<DifficultyId, number>>
-  settings: { muted: boolean; difficulty: DifficultyId }
+  version: 2
+  best: Partial<Record<BestKey, number>>
+  settings: { muted: boolean; difficulty: DifficultyId; mode: Mode }
 }
 
 /** Async on purpose: a backend or native store can replace local storage without touching callers. */
@@ -13,17 +16,29 @@ export interface SaveStore {
 }
 
 const KEY = 'football-legend/save'
-const fresh = (): SaveData => ({ version: 1, best: {}, settings: { muted: false, difficulty: 'rookie' } })
+
+/** Accepts any stored version. Version 1 only knew the goalkeeper mode. */
+export function readSave(raw: unknown): SaveData {
+  const base: SaveData = { version: 2, best: {}, settings: { muted: false, difficulty: 'rookie', mode: 'keeper' } }
+  if (!raw || typeof raw !== 'object') return base
+  const { version, best, settings } = raw as { version?: number; best?: Record<string, number>; settings?: Partial<SaveData['settings']> }
+  if (version === 1) {
+    for (const [id, score] of Object.entries(best ?? {})) base.best[`keeper:${id}` as BestKey] = score
+  } else if (version === 2) {
+    Object.assign(base.best, best)
+  } else {
+    return base
+  }
+  Object.assign(base.settings, settings)
+  return base
+}
 
 export class LocalSaveStore implements SaveStore {
   async load(): Promise<SaveData> {
-    const base = fresh()
     try {
-      const raw = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<SaveData> | null
-      if (raw?.version !== 1) return base
-      return { version: 1, best: { ...raw.best }, settings: { ...base.settings, ...raw.settings } }
+      return readSave(JSON.parse(localStorage.getItem(KEY) ?? 'null'))
     } catch {
-      return base
+      return readSave(null)
     }
   }
 

@@ -9,7 +9,7 @@ const DIRS: Record<string, [number, number]> = {
 }
 const isDive = (code: string) => code === 'Space' || code === 'ShiftLeft' || code === 'ShiftRight'
 
-/** Hold a direction to lean, press Space to dive that way. Space alone jumps. */
+/** As a keeper: hold a direction to lean, press Space to dive that way. Space alone jumps. */
 export class KeyboardInput implements InputSource {
   private held = new Set<string>()
 
@@ -22,6 +22,9 @@ export class KeyboardInput implements InputSource {
     window.addEventListener('keyup', (e) => this.held.delete(e.code))
     window.addEventListener('blur', () => this.held.clear())
   }
+
+  get action(): boolean { return this.held.has('Space') }
+  get sprint(): boolean { return this.held.has('ShiftLeft') || this.held.has('ShiftRight') }
 
   get lean(): Vec2 {
     let x = 0

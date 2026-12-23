@@ -41,14 +41,37 @@ export function tuningFrom(a: KeeperAttributes): KeeperTuning {
 
 export interface TouchResult { part: TouchPart; quality: TouchQuality; at: Vec3; speed: number }
 
+type BodyPart = [Joint, Joint, number]
 const HAND_REACH = KEEPER.handRadius + BALL.radius
-const BODY_PARTS: [Joint, Joint, number][] = [
+const BODY_PARTS: BodyPart[] = [
   ['chest', 'handL', 0.08],
   ['chest', 'handR', 0.08],
   ['hip', 'chest', 0.2],
   ['head', 'head', 0.15],
   ['hip', 'footL', 0.1],
   ['hip', 'footR', 0.1],
+]
+
+/** Bounce the ball off a body. True if it hit. Bodies are soft, so blocks lose most of their pace. */
+export function blockWithBody(ball: Ball, pose: KeeperPose, parts: BodyPart[]): boolean {
+  for (const [a, b, r] of parts) {
+    const n = sub(ball.pos, closestOnSegment(ball.pos, pose[a], pose[b]))
+    const d = length(n)
+    const min = r + BALL.radius
+    if (d >= min || d === 0) continue
+    const unit = scale(n, 1 / d)
+    addScaled(ball.pos, unit, min - d)
+    const vn = dot(ball.vel, unit)
+    if (vn >= 0) continue
+    addScaled(ball.vel, unit, -1.4 * vn)
+    ball.vel.z = Math.min(ball.vel.z * 0.4, -2)
+    return true
+  }
+  return false
+}
+/** Outfielders have no gloves to reach with, so arms are left out. */
+export const OUTFIELD_PARTS: BodyPart[] = [
+  ['hip', 'chest', 0.2], ['head', 'head', 0.15], ['hip', 'footL', 0.11], ['hip', 'footR', 0.11],
 ]
 
 export class Keeper {
@@ -60,6 +83,7 @@ export class Keeper {
   lean: Vec2 = { x: 0, y: 0 }
 
   private x = 0
+  private z: number = KEEPER.standZ
   private diveDir: Vec2 = { x: 0, y: 0 }
   private diveClock = 0
   private diveTravel = 0
@@ -73,6 +97,7 @@ export class Keeper {
   reset(): void {
     this.state = 'ready'
     this.x = 0
+    this.z = KEEPER.standZ
     this.lean = { x: 0, y: 0 }
     this.diveClock = 0
     this.touchCooldown = 0
@@ -80,13 +105,24 @@ export class Keeper {
     for (const j of JOINTS) copy(this.prevPose[j], this.pose[j])
   }
 
-  dive(dir: Vec2, ball: Ball): boolean {
+  /** Where he is standing. */
+  get position(): Vec3 { return v3(this.x, 0, this.z) }
+
+  /** Come off the line (or retreat) to narrow the angle. Only while on his feet. */
+  advance(toZ: number, speed: number, dt: number): void {
+    if (this.state !== 'ready') return
+    const step = speed * dt
+    this.z += clamp(Math.min(toZ, KEEPER.standZ) - this.z, -step, step)
+  }
+
+  /** `guess` commits to a full-length dive without judging the ball, as keepers do on penalties. */
+  dive(dir: Vec2, ball: Ball, guess = false): boolean {
     const m = Math.hypot(dir.x, dir.y)
     if (this.state !== 'ready' || m < 0.01) return false
     this.diveDir = { x: dir.x / m, y: dir.y / m }
     this.diveClock = 0
     this.state = 'diving'
-    this.diveTravel = this.judgeTravel(ball)
+    this.diveTravel = guess ? this.tuning.diveTravel : this.judgeTravel(ball)
     return true
   }
 
@@ -99,7 +135,7 @@ export class Keeper {
     if (ball.state !== 'live' || Math.abs(this.diveDir.x) < 0.1) return full
     const pos = clone(ball.pos)
     const vel = clone(ball.vel)
-    for (let i = 0; i < 200 && pos.z < KEEPER.standZ; i++) integrateFlight(pos, vel, ball.spin, 1 / 60)
+    for (let i = 0; i < 200 && pos.z < this.z; i++) integrateFlight(pos, vel, ball.spin, 1 / 60)
     const needed = (pos.x - this.x) * Math.sign(this.diveDir.x)
     if (needed < 0) return full
     const bodyLength = Math.sin(this.diveRoll()) * (KEEPER.torso + KEEPER.arm)
@@ -134,7 +170,7 @@ export class Keeper {
 
   private poseReady(): void {
     const { pose: p, lean } = this
-    const z = KEEPER.standZ
+    const z = this.z
     const bob = Math.sin(this.time * 5) * 0.012
     const down = Math.max(0, -lean.y)
     this.roll = lean.x * 0.22
@@ -181,7 +217,7 @@ export class Keeper {
 
     const s = Math.sin(this.roll)
     const c = Math.cos(this.roll)
-    const z = KEEPER.standZ - 0.12 * ease
+    const z = this.z - 0.12 * ease
     set(p.hip, x, y, z)
     set(p.chest, x + s * KEEPER.torso, y + c * KEEPER.torso, z - 0.08)
     set(p.head, p.chest.x + s * KEEPER.neck, p.chest.y + c * KEEPER.neck, z - 0.08)
@@ -200,7 +236,7 @@ export class Keeper {
       set(hand,
         lerp(p.chest.x + sgn * 0.36, reachX, lead),
         Math.max(0.13, lerp(p.chest.y - 0.16, reachY, lead)),
-        lerp(KEEPER.standZ - 0.52, reachZ, lead))
+        lerp(this.z - 0.52, reachZ, lead))
     }
 
     // Legs trail the body, or tuck and spread to close the gap on a smother.
@@ -208,7 +244,7 @@ export class Keeper {
       const splay = lerp(0.24, 0.12, side)
       const fx = x - s * KEEPER.leg + c * splay * sgn
       const fy = y - c * KEEPER.leg - s * splay * sgn
-      set(foot, lerp(fx, x + sgn * 0.5, smother), Math.max(0.06, lerp(fy, 0.06, smother)), KEEPER.standZ + 0.12 * ease)
+      set(foot, lerp(fx, x + sgn * 0.5, smother), Math.max(0.06, lerp(fy, 0.06, smother)), this.z + 0.12 * ease)
     }
   }
 
@@ -257,19 +293,7 @@ export class Keeper {
       this.touchCooldown = 0.12
       return { part: 'hands', quality: this.handleGloves(ball, gloves, miss / HAND_REACH, speed), at, speed }
     }
-    for (const [a, b, r] of BODY_PARTS) {
-      const c = closestOnSegment(ball.pos, this.pose[a], this.pose[b])
-      const n = sub(ball.pos, c)
-      const d = length(n)
-      const min = r + BALL.radius
-      if (d >= min || d === 0) continue
-      const unit = scale(n, 1 / d)
-      addScaled(ball.pos, unit, min - d)
-      const vn = dot(ball.vel, unit)
-      if (vn >= 0) continue
-      addScaled(ball.vel, unit, -1.4 * vn)
-      // Bodies are soft and the keeper is moving into the shot, so blocks go back out.
-      ball.vel.z = Math.min(ball.vel.z * 0.4, -2)
+    if (blockWithBody(ball, this.pose, BODY_PARTS)) {
       this.touchCooldown = 0.12
       return { part: 'body', quality: 'block', at, speed }
     }

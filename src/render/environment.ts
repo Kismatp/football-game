@@ -186,7 +186,9 @@ function dugout(): THREE.Group {
   return g
 }
 
-export function buildEnvironment(scene: THREE.Scene): void {
+export interface Sun { aim(x: number, z: number, size: number): void }
+
+export function buildEnvironment(scene: THREE.Scene): Sun {
   const rng = new Rng(2024)
 
   const sky = skyTexture()
@@ -246,4 +248,18 @@ export function buildEnvironment(scene: THREE.Scene): void {
   sun.shadow.bias = -0.0006
   sun.shadow.normalBias = 0.02
   scene.add(sun, sun.target)
+  let size = 7
+  return {
+    /** Keep the shadow map centred on the action, so shadows stay sharp wherever play is. */
+    aim(x, z, next) {
+      // Snap to whole metres, otherwise shadow edges shimmer as the light moves.
+      sun.target.position.set(Math.round(x), 0, Math.round(z))
+      sun.position.set(sun.target.position.x - 9, 17, sun.target.position.z - 8)
+      if (next === size) return
+      size = next
+      s.left = s.bottom = -size
+      s.right = s.top = size
+      s.updateProjectionMatrix()
+    },
+  }
 }

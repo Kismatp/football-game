@@ -4,19 +4,20 @@ import { clone, type Vec3 } from '../core/math'
 import { Rng } from '../core/rng'
 import { Ball } from './ball'
 import { Keeper, tuningFrom } from './keeper'
-import { isSave, pointsFor, starsFor } from './scoring'
+import { isSave, pointsFor, summarise } from './scoring'
 import { muzzle, planShot } from './shooter'
 import {
   IDLE_INTENT,
-  type KeeperIntent, type MatchResult, type MatchSetup, type OutcomeKind, type Phase, type ShotPlan, type ShotRecord,
-  type SimEvents,
+  type KeeperIntent, type MatchResult, type MatchSetup, type OutcomeKind, type Phase, type Session, type ShotPlan,
+  type ShotRecord, type SimEvents,
 } from './types'
 
 /**
  * One shot-stopping session. Knows nothing about screens, sound or storage: feed it intents,
  * call `step`, listen to `events`. Other match types can reuse Ball, Keeper and the shooter.
  */
-export class MatchSim {
+export class MatchSim implements Session {
+  readonly mode = 'keeper'
   readonly ball = new Ball()
   readonly keeper: Keeper
   readonly difficulty: Difficulty
@@ -152,15 +153,7 @@ export class MatchSim {
     this.events.emit('outcome', { record, streak: this.streak, score: this.score })
   }
 
-  result(): MatchResult {
-    const saves = this.records.filter((r) => isSave(r.outcome)).length
-    const goals = this.records.filter((r) => r.outcome === 'goal').length
-    return {
-      difficulty: this.setup.difficulty, playerId: this.setup.player.id, seed: this.setup.seed,
-      shots: [...this.records], saves, goals, bestStreak: this.bestStreak, score: this.score,
-      stars: starsFor(saves, saves + goals),
-    }
-  }
+  result(): MatchResult { return summarise(this.setup, this.records, this.score, this.bestStreak) }
 
   private finish(): void {
     this.ball.hide()

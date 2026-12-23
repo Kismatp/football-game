@@ -105,6 +105,10 @@ export const DIFFICULTIES: Record<DifficultyId, Difficulty> = {
 
 export const SCORING = {
   save: 100,
+  goal: 100,
+  placementBonus: 80,
+  beatBonus: 40,
+  passBonus: 25,
   catchBonus: 50,
   /** Awarded in proportion to how close to the corner the shot was heading. */
   cornerBonus: 100,

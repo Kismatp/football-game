@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { Rng } from '../core/rng'
 import type { Vec3 } from '../core/math'
 import { JOINTS, type Joint, type KeeperPose } from '../sim/keeper'
-import type { PlayerProfile, TeamProfile } from '../sim/types'
+import type { Kit, PlayerProfile } from '../sim/types'
 import { paint } from './textures'
 
 const UPPER_ARM = 0.34
@@ -11,7 +11,6 @@ const FOREARM = 0.36
 const THIGH = 0.45
 const SHIN = 0.45
 const UP = new THREE.Vector3(0, 1, 0)
-const FORWARD = new THREE.Vector3(0, 0, -1)
 
 const std = (color: string, roughness = 0.75) => new THREE.MeshStandardMaterial({ color, roughness })
 
@@ -26,8 +25,8 @@ function solveJoint(a: THREE.Vector3, b: THREE.Vector3, l1: number, l2: number, 
   return a.clone().addScaledVector(dir, along).addScaledVector(bend, out)
 }
 
-/** Dresses the simulation's joint positions with a stylised goalkeeper. Holds no gameplay state. */
-export class KeeperView {
+/** Dresses the simulation's joint positions with a stylised footballer. Holds no gameplay state. */
+export class PlayerView {
   readonly group = new THREE.Group()
   /** Interpolated joints for this frame; the camera rig reads the head from here. */
   readonly joints = Object.fromEntries(JOINTS.map((j) => [j, new THREE.Vector3()])) as Record<Joint, THREE.Vector3>
@@ -39,8 +38,7 @@ export class KeeperView {
   private boots: THREE.Mesh[] = []
   private hips: THREE.Mesh
 
-  constructor(player: PlayerProfile, team: TeamProfile) {
-    const { kit } = team
+  constructor(player: PlayerProfile, kit: Kit, isKeeper: boolean) {
     const { look } = player
     const shirt = std(kit.shirt)
     const skin = std(look.skin, 0.6)
@@ -72,14 +70,14 @@ export class KeeperView {
       list.push(new THREE.Mesh(new THREE.SphereGeometry(r, 14, 10), mat))
     for (let i = 0; i < 2; i++) {
       limb(this.limbs.upper, 0.055, 0.07, shirt)
-      limb(this.limbs.fore, 0.042, 0.055, shirt)
+      limb(this.limbs.fore, 0.042, 0.055, isKeeper ? shirt : skin)
       limb(this.limbs.thigh, 0.072, 0.098, std(kit.shorts))
       limb(this.limbs.shin, 0.048, 0.068, std(kit.socks))
       joint(this.balls.shoulder, 0.075, shirt)
-      joint(this.balls.elbow, 0.056, shirt)
+      joint(this.balls.elbow, 0.056, isKeeper ? shirt : skin)
       joint(this.balls.knee, 0.072, skin)
       this.boots.push(new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.15, 4, 10).rotateX(Math.PI / 2), std('#171a20', 0.4)))
-      this.gloves.push(this.buildGlove(look.gloves, i === 0 ? -1 : 1))
+      this.gloves.push(isKeeper ? this.buildGlove(look.gloves, i === 0 ? -1 : 1) : this.buildHand(skin))
     }
     this.group.add(this.torso, this.hips, this.head, ...this.gloves, ...this.boots,
       ...Object.values(this.limbs).flat(), ...Object.values(this.balls).flat())
@@ -127,6 +125,12 @@ export class KeeperView {
     this.head.add(skull, eyes, hair, cap)
   }
 
+  private buildHand(skin: THREE.Material): THREE.Group {
+    const g = new THREE.Group()
+    g.add(new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8).scale(0.9, 1.25, 0.6), skin))
+    return g
+  }
+
   /** Built with fingers along +y and the palm facing -z. `side` puts the thumb on the inside. */
   private buildGlove(color: string, side: number): THREE.Group {
     const g = new THREE.Group()
@@ -145,7 +149,8 @@ export class KeeperView {
     return g
   }
 
-  update(prev: KeeperPose, next: KeeperPose, alpha: number, lookAt: Vec3): void {
+  /** `facing` is the way the chest points along the ground. */
+  update(prev: KeeperPose, next: KeeperPose, alpha: number, lookAt: Vec3, facing: { x: number; z: number }): void {
     const J = this.joints
     for (const j of JOINTS) {
       const a = prev[j]
@@ -153,7 +158,7 @@ export class KeeperView {
       J[j].set(a.x + (b.x - a.x) * alpha, a.y + (b.y - a.y) * alpha, a.z + (b.z - a.z) * alpha)
     }
     const up = J.chest.clone().sub(J.hip).normalize()
-    const right = FORWARD.clone().cross(up).normalize()
+    const right = new THREE.Vector3(facing.x, 0, facing.z).cross(up).normalize()
     const back = right.clone().cross(up)
     const basis = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, back))
     this.torso.position.copy(J.chest)
@@ -205,15 +210,5 @@ export class KeeperView {
     mesh.position.copy(a).add(b).multiplyScalar(0.5)
     mesh.scale.set(1, len, 1)
     mesh.quaternion.setFromUnitVectors(UP, d.divideScalar(len || 1).negate())
-  }
-
-  dispose(): void {
-    this.group.traverse((o) => {
-      if (!(o instanceof THREE.Mesh)) return
-      o.geometry.dispose()
-      const m = o.material as THREE.MeshStandardMaterial
-      m.map?.dispose()
-      m.dispose()
-    })
   }
 }

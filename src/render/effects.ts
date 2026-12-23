@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { KEEPER } from '../config/gameConfig'
+import { FIELD, KEEPER } from '../config/gameConfig'
 import { PALETTE } from '../config/theme'
 import { clamp, type Vec3 } from '../core/math'
 import type { MatchSim } from '../sim/match'
@@ -111,5 +111,52 @@ export class LandingMarker {
     this.group.position.set(plan.arrival.x * 0.92, Math.max(0.3, plan.arrival.y), this.z)
     this.outer.scale.setScalar(1 + left * 3)
     for (const m of this.mats) m.opacity = clamp(sim.phaseTime * 8, 0, 0.95)
+  }
+}
+
+/** Where the current swipe would send the ball, drawn on the goal plane. */
+export class AimReticle {
+  readonly group = new THREE.Group()
+  private ring: THREE.Mesh
+  private mat = new THREE.MeshBasicMaterial({ color: PALETTE.gold, transparent: true, depthTest: false, side: THREE.DoubleSide })
+
+  constructor() {
+    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.24, 0.3, 40), this.mat)
+    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.06, 16), this.mat)
+    for (const m of [this.ring, dot]) {
+      m.renderOrder = 5
+      this.group.add(m)
+    }
+    this.group.visible = false
+  }
+
+  show(aim: { target: { x: number; y: number }; power: number } | null): void {
+    this.group.visible = !!aim
+    if (!aim) return
+    const { x, y } = aim.target
+    this.group.position.set(x, y, -0.15)
+    this.ring.scale.setScalar(1 + (1 - aim.power) * 0.5)
+    const inside = Math.abs(x) < FIELD.goalWidth / 2 && y < FIELD.goalHeight && y > 0
+    this.mat.color.set(inside ? (aim.power > 0.9 ? '#ff8a3d' : PALETTE.gold) : '#ff5a52')
+  }
+}
+
+/** Flat ring on the turf under a player. */
+export class GroundRing {
+  readonly mesh: THREE.Mesh
+  private mat: THREE.MeshBasicMaterial
+
+  constructor(color: string, inner = 0.42, outer = 0.5) {
+    this.mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false })
+    this.mesh = new THREE.Mesh(new THREE.RingGeometry(inner, outer, 40).rotateX(-Math.PI / 2), this.mat)
+    this.mesh.position.y = 0.02
+    this.mesh.visible = false
+  }
+
+  at(p: { x: number; z: number } | null, scale = 1): void {
+    this.mesh.visible = !!p
+    if (!p) return
+    this.mesh.position.set(p.x, 0.02, p.z)
+    this.mesh.scale.set(scale, 1, scale)
   }
 }

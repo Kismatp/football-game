@@ -1,5 +1,5 @@
 import { BALL, CANNON, FIELD, FIXED_STEP, KEEPER, type Difficulty, type ShotType } from '../config/gameConfig'
-import { clone, lerp, v3, type Vec2, type Vec3 } from '../core/math'
+import { clone, copy, lerp, v3, type Vec2, type Vec3 } from '../core/math'
 import type { Rng } from '../core/rng'
 import { integrateFlight } from './ball'
 import type { ShotPlan } from './types'
@@ -9,17 +9,18 @@ export const muzzle = (): Vec3 => v3(CANNON.position.x, CANNON.muzzleHeight, CAN
 interface Flight { atLine: Vec2; atKeeper: Vec2; keeperTime: number }
 
 /** Fly an untouched ball to the goal line and report where it crosses each plane. */
-function simulateFlight(velocity: Vec3, spin: Vec3): Flight {
-  const pos = muzzle()
+export function simulateFlight(from: Vec3, velocity: Vec3, spin: Vec3, keeperZ: number = KEEPER.standZ): Flight {
+  const pos = clone(from)
   const vel = clone(velocity)
   let atKeeper: Vec2 = { x: 0, y: 0 }
   let keeperTime = 0
   let t = 0
+  const before = v3()
   while (pos.z < 0 && t < 4) {
-    const before = clone(pos)
+    copy(before, pos)
     integrateFlight(pos, vel, spin, FIXED_STEP)
     t += FIXED_STEP
-    if (before.z < KEEPER.standZ && pos.z >= KEEPER.standZ) {
+    if (before.z < keeperZ && pos.z >= keeperZ) {
       atKeeper = { x: pos.x, y: pos.y }
       keeperTime = t
     }
@@ -28,24 +29,28 @@ function simulateFlight(velocity: Vec3, spin: Vec3): Flight {
 }
 
 /** Find the launch direction that lands a shot of this speed and spin on `target`. */
-export function solveShot(target: Vec2, speed: number, spin: Vec3): Omit<ShotPlan, 'type' | 'target'> {
-  const dist = -CANNON.position.z
-  let yaw = Math.atan2(target.x, dist)
+export function solveShot(
+  target: Vec2, speed: number, spin: Vec3, from: Vec3 = muzzle(), keeperZ: number = KEEPER.standZ,
+): Omit<ShotPlan, 'type' | 'target'> {
+  const dist = Math.max(0.5, -from.z)
+  let yaw = Math.atan2(target.x - from.x, dist)
   let pitch = 0.1
   let velocity = v3()
   let flight!: Flight
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 20; i++) {
     velocity = v3(
       Math.sin(yaw) * Math.cos(pitch) * speed,
       Math.sin(pitch) * speed,
       Math.cos(yaw) * Math.cos(pitch) * speed,
     )
-    flight = simulateFlight(velocity, spin)
+    flight = simulateFlight(from, velocity, spin, keeperZ)
     const ex = target.x - flight.atLine.x
     const ey = target.y - flight.atLine.y
     if (Math.abs(ex) < 0.004 && Math.abs(ey) < 0.004) break
-    yaw += ex / dist
-    pitch += ey / dist
+    // Shots from an angle travel further, so scale the correction by the true range.
+    const c = Math.cos(yaw)
+    yaw += (ex * c * c) / dist
+    pitch += (ey * c) / dist
   }
   return { arrival: flight.atKeeper, arrivalTime: flight.keeperTime, speed, velocity, spin }
 }
